@@ -1,5 +1,6 @@
-# Plain Python: no Django here, so it is easy to test
+import re
 
+# Plain Python: no Django here, so it is easy to test
 LETTER_SCORE = {"a": 88, "b": 74, "c": 56, "d": 38, "e": 20}
 
 # (points from, points to, best score, worst score) for each letter
@@ -103,6 +104,95 @@ def insights(product):
     return {"watch_out": watch_out, "good_points": good_points}
 
 
-def rate_product(product):            # everything together
-    score, reasons = general_score(product)
-    return {"score": score, "band": band(score), "reasons": reasons, **insights(product)}
+# condition: (nutrient, [(above this, points), ...] highest first)
+CONDITIONS = {
+    "diabetes": ("sugars", [(10, -15), (5, -7)]),
+    "hypertension": ("salt", [(1.5, -15), (0.3, -5)]),
+    "heart": ("saturated_fat", [(5, -12), (1.5, -5)]),
+    "weight_loss": ("energy_kcal", [(400, -10), (250, -4)]),
+}
+
+ALLERGEN_WORDS = {
+    "en:milk": ["milk", "whey", "casein", "lactose", "butter", "cheese", "cream",
+                "curd", "ghee", "paneer", "khoya"],
+    "en:gluten": ["wheat", "barley", "rye", "gluten", "maida", "atta", "semolina"],
+    "en:peanuts": ["peanut", "groundnut"],
+    "en:nuts": ["almond", "cashew", "walnut", "pistachio", "hazelnut"],
+    "en:soybeans": ["soy", "soya", "soybean"],
+    "en:eggs": ["egg", "albumen"],
+}
+
+# these contain a milk word but no milk
+NOT_MILK = ["coconut milk", "soy milk", "soya milk", "almond milk", "cocoa butter",
+            "peanut butter", "shea butter", "cream of tartar"]
+
+
+def find_allergens(text):
+    """Return {allergen: word found in the ingredients}."""
+    text = (text or "").lower()
+    found = {}
+    for tag, words in ALLERGEN_WORDS.items():
+        searched = text
+        if tag == "en:milk":
+            for phrase in NOT_MILK:
+                searched = searched.replace(phrase, " ")
+        for word in words:
+            if re.search(rf"\b{word}(s|es)?\b", searched):   # whole words only
+                found[tag] = word
+                break
+    return found
+
+
+def safety_check(product, profile):
+    avoid, warnings = [], []
+    detected = find_allergens(product.get("ingredients"))
+    wanted = profile.get("allergens") or []
+
+    for tag in wanted:
+        name = tag.replace("en:", "")
+        if tag in (product.get("allergens") or []) or tag in detected:
+            avoid.append(f"Contains or mentions {name}")
+        elif tag in (product.get("traces") or []):
+            warnings.append(f"May contain {name}")
+
+    if wanted and not product.get("ingredients"):     # missing data is never "ok"
+        warnings.append("No ingredient list, allergies not fully checked")
+
+    if profile.get("vegetarian"):
+        tags = product.get("diet_tags") or []
+        if "en:non-vegetarian" in tags:
+            avoid.append("Not vegetarian")
+        elif "en:vegetarian" not in tags:
+            warnings.append("Could not confirm it is vegetarian")
+
+    level = "avoid" if avoid else "warning" if warnings else "ok"
+    return {"level": level, "alerts": avoid + warnings}
+
+
+def rate_product(product, profile=None):
+    general, reasons = general_score(product)
+    score, safety, unchecked = general, None, []
+
+    if profile:
+        nutrition = product.get("nutrition") or {}
+        for condition in profile.get("conditions") or []:
+            if score is None or condition not in CONDITIONS:
+                continue
+            key, tiers = CONDITIONS[condition]
+            value = nutrition.get(key)
+            if value is None:
+                unchecked.append(condition)
+                continue
+            points = next((p for above, p in tiers if value > above), 0)
+            score = max(0, score + points)
+            if points:
+                reasons.append(f"{condition}: {points}")
+        safety = safety_check(product, profile)
+
+    label = band(score)
+    if safety and safety["level"] == "avoid":         # safety overrides score
+        score, label = 0, "Avoid"
+
+    return {"general_score": general, "score": score, "band": label,
+            "reasons": reasons, "safety": safety, "unchecked": unchecked,
+            **insights(product)}

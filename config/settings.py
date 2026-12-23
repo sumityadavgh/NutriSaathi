@@ -41,6 +41,7 @@ INSTALLED_APPS = [
 
     "rest_framework",
     "products",
+    "accounts",
 ]
 
 MIDDLEWARE = [
@@ -128,4 +129,12 @@ MAILERS = {
     'default': {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
+}
+
+# read login tokens
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",   
+    ],
 }

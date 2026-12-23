@@ -17,13 +17,18 @@ def product_detail(request, barcode):
         return Response({"error": "Could not reach Open Food Facts."}, status=502)
     if product is None:
         return Response({"error": "Product not found."}, status=404)
-    data = ProductSerializer(product).data
-    rating = rate_product(data)
+    profile = None
+    if request.user.is_authenticated:
+        saved = getattr(request.user, "health_profile", None)
+        if saved:
+            profile = {"conditions": saved.conditions, "allergens": saved.allergens,
+                       "vegetarian": saved.vegetarian}
 
-    # save the score, which recommendations will need later
-    if product.general_score != rating["score"]:
-        product.general_score = rating["score"]
+    rating = rate_product(ProductSerializer(product).data, profile)
+
+    # save the GENERAL score only, because the product is shared by all users
+    if product.general_score != rating["general_score"]:
+        product.general_score = rating["general_score"]
         product.save()
-        data["general_score"] = rating["score"]
 
-    return Response({"product": data, "rating": rating})
+    return Response({"product": ProductSerializer(product).data, "rating": rating})
